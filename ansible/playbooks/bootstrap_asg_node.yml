@@ -4,6 +4,8 @@
   hosts: localhost
   connection: local
   become: true
+  vars_files:
+    - ../group_vars/all/vars.yml
 
   tasks:
     - name: Install Nginx, NRPE, UFW, and build prerequisites
