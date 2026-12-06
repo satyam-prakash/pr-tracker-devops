@@ -1,0 +1,38 @@
+---
+app_dir: /opt/pr-tracker
+repo_url: "https://github.com/satyam-prakash/pr-tracker-devops.git"
+repo_branch: main
+github_username: satyam-prakash
+
+# Overridden automatically by terraform/main.tf via ansible/group_vars/all/terraform_outputs.yml
+alb_dns_name: "{{ lookup('env', 'ALB_DNS_NAME') | default('127.0.0.1', true) }}"
+client_url: "{{ lookup('env', 'CLIENT_URL') | default('http://' ~ alb_dns_name, true) }}"
+redis_url: "{{ lookup('env', 'REDIS_URL') | default('', true) }}"
+webhook_url: "{{ lookup('env', 'WEBHOOK_URL') | default('', true) }}"
+nagios_user: "{{ lookup('env', 'NAGIOS_USER') | default('nagiosadmin', true) }}"
+vpc_cidr: "10.0.0.0/16"
+ssm_prefix: "/pr-tracker/prod"
+aws_region: "ap-south-1"
+
+# Stateless microservices scaled horizontally across ASG EC2 nodes
+app_node_services:
+  - { dir: "pr-tracker-service-router", unit: "pr-tracker-gateway", cmd: "/usr/bin/node src/index.js", port: "5003" }
+  - { dir: "pr-tracker-backend",        unit: "pr-tracker-auth",    cmd: "/usr/bin/node server.js",    port: "5005" }
+  - { dir: "pr-tracker-main-backend",   unit: "pr-tracker-main",    cmd: "/usr/bin/node src/index.js", port: "5002" }
+  - { dir: "pr-tracker-ai-agent",       unit: "pr-tracker-ai",      cmd: "/usr/bin/node index.js",     port: "5001" }
+  - { dir: "pr-tracker-mongodb",        unit: "pr-tracker-mongodb", cmd: "/usr/bin/node src/index.js", port: "5004" }
+
+# Singleton background worker — runs ONLY on the dedicated monitor/poller EC2
+poller_service:
+  dir: "pr-tracker-poller"
+  unit: "pr-tracker-poller"
+  cmd: "/usr/bin/node src/index.js"
+  port: ""
+
+health_endpoints:
+  - { name: "nginx-frontend",  url: "http://127.0.0.1/" }
+  - { name: "service-router",  url: "http://127.0.0.1:5003/api/health" }
+  - { name: "auth-service",    url: "http://127.0.0.1:5005/health" }
+  - { name: "main-backend",    url: "http://127.0.0.1:5002/api/health" }
+  - { name: "ai-agent",        url: "http://127.0.0.1:5001/health" }
+  - { name: "mongodb-service", url: "http://127.0.0.1:5004/health" }

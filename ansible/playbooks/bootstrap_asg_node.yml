@@ -1,0 +1,77 @@
+---
+# Executed automatically by EC2 Launch Template user_data via `ansible-pull` on every new ASG instance
+- name: Self-bootstrap ASG PR Tracker App Node
+  hosts: localhost
+  connection: local
+  become: true
+
+  tasks:
+    - name: Install Nginx, NRPE, UFW, and build prerequisites
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - curl
+          - gnupg
+          - git
+          - ufw
+          - nginx
+          - nagios-nrpe-server
+          - nagios-plugins-basic
+          - python3-boto3
+        update_cache: true
+        state: present
+
+    - name: Add NodeSource Node.js 20 repository
+      ansible.builtin.shell: |
+        curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+      args:
+        creates: /etc/apt/sources.list.d/nodesource.list
+
+    - name: Install Node.js 20
+      ansible.builtin.apt:
+        name: nodejs
+        update_cache: true
+        state: present
+
+    - name: Ensure ubuntu owns /opt/pr-tracker
+      ansible.builtin.file:
+        path: "{{ app_dir }}"
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        recurse: true
+
+    - name: Fetch runtime secrets from AWS SSM Parameter Store
+      ansible.builtin.include_tasks: ../tasks/fetch_ssm_secrets.yml
+
+    - name: Render .env with ALB URL and ElastiCache Redis URL
+      ansible.builtin.template:
+        src: ../templates/env.j2
+        dest: "{{ app_dir }}/.env"
+        owner: ubuntu
+        group: ubuntu
+        mode: "0600"
+
+    - name: Install production Node dependencies for stateless app microservices
+      ansible.builtin.command:
+        cmd: npm ci --omit=dev
+        chdir: "{{ app_dir }}/{{ item.dir }}"
+      loop: "{{ app_node_services }}"
+      become_user: ubuntu
+
+    - name: Install and build React frontend
+      ansible.builtin.shell: |
+        npm ci && VITE_SERVER_ENDPOINT="{{ client_url }}" npm run build
+      args:
+        chdir: "{{ app_dir }}/pr-tracker-client"
+      become_user: ubuntu
+
+    - name: Configure systemd units, Nginx, UFW, and NRPE
+      ansible.builtin.include_tasks: ../tasks/configure_app_host.yml
+
+    - name: Start and enable all 5 stateless app systemd services
+      ansible.builtin.systemd:
+        name: "{{ item.unit }}"
+        state: started
+        enabled: true
+      loop: "{{ app_node_services }}"

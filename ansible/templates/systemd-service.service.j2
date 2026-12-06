@@ -1,0 +1,20 @@
+[Unit]
+Description=PR Tracker ({{ item.unit }})
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory={{ app_dir }}/{{ item.dir }}
+EnvironmentFile={{ app_dir }}/.env
+{% if item.port %}
+Environment=PORT={{ item.port }}
+{% endif %}
+ExecStart={{ item.cmd }}
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,126 @@
+# ============================================================
+# Native Nagios4 Configuration for HA PR Tracker (Rendered by Ansible)
+# Monitors:
+#   1. Application Load Balancer (public HTTP + /api/health)
+#   2. Monitor/Singleton Poller EC2 (localhost NRPE)
+#   3. Every live ASG App EC2 instance (NRPE over VPC on port 5666)
+# ============================================================
+
+define command {
+    command_name    check_http_host
+    command_line    $USER1$/check_http -H $HOSTADDRESS$ -p $ARG1$ -u $ARG2$ -t 5
+}
+
+define command {
+    command_name    check_nrpe_remote
+    command_line    $USER1$/check_nrpe -H $HOSTADDRESS$ -c $ARG1$
+}
+
+# ── 1. Application Load Balancer (Multi-AZ Entrypoint) ────────
+define host {
+    use                     generic-host
+    host_name               pr-tracker-alb
+    alias                   PR Tracker Application Load Balancer
+    address                 {{ alb_dns_name }}
+    check_command           check_http_host!80!/api/health
+    max_check_attempts      3
+    check_interval          1
+    retry_interval          1
+}
+
+define service {
+    use                     generic-service
+    host_name               pr-tracker-alb
+    service_description     ALB Frontend (React SPA)
+    check_command           check_http_host!80!/
+}
+
+define service {
+    use                     generic-service
+    host_name               pr-tracker-alb
+    service_description     ALB API Gateway (/api/health)
+    check_command           check_http_host!80!/api/health
+}
+
+# ── 2. Dedicated Monitor + Singleton Poller EC2 ──────────────
+define host {
+    use                     generic-host
+    host_name               pr-tracker-monitor
+    alias                   PR Tracker Monitor & Singleton Poller
+    address                 127.0.0.1
+    check_command           check-host-alive
+    max_check_attempts      3
+    check_interval          1
+    retry_interval          1
+}
+
+define service {
+    use                     generic-service
+    host_name               pr-tracker-monitor
+    service_description     Monitor CPU Load
+    check_command           check_nrpe_remote!check_load
+}
+
+define service {
+    use                     generic-service
+    host_name               pr-tracker-monitor
+    service_description     Monitor Root Disk Usage
+    check_command           check_nrpe_remote!check_disk_root
+}
+
+define service {
+    use                     generic-service
+    host_name               pr-tracker-monitor
+    service_description     Singleton Poller & Nagios4 Services
+    check_command           check_nrpe_remote!check_monitor_services
+}
+
+# ── 3. ASG Application EC2 Instances (Auto-Discovered) ───────
+{% for app_host in groups['pr_tracker_app'] | default([]) %}
+{% set app_ip = hostvars[app_host].private_ip_address | default(hostvars[app_host].ansible_host, true) %}
+define host {
+    use                     generic-host
+    host_name               {{ app_host }}
+    alias                   PR Tracker App Node ({{ app_ip }})
+    address                 {{ app_ip }}
+    check_command           check_nrpe_remote!check_load
+    max_check_attempts      3
+    check_interval          1
+    retry_interval          1
+}
+
+define service {
+    use                     generic-service
+    host_name               {{ app_host }}
+    service_description     App Node CPU Load
+    check_command           check_nrpe_remote!check_load
+}
+
+define service {
+    use                     generic-service
+    host_name               {{ app_host }}
+    service_description     App Node Root Disk Usage
+    check_command           check_nrpe_remote!check_disk_root
+}
+
+define service {
+    use                     generic-service
+    host_name               {{ app_host }}
+    service_description     App Microservices (Nginx + 5 Node units)
+    check_command           check_nrpe_remote!check_app_services
+}
+
+define service {
+    use                     generic-service
+    host_name               {{ app_host }}
+    service_description     GitHub API Rate Limit
+    check_command           check_nrpe_remote!check_github_rate_limit
+}
+
+define service {
+    use                     generic-service
+    host_name               {{ app_host }}
+    service_description     AI Analysis Error Rate
+    check_command           check_nrpe_remote!check_ai_error_rate
+}
+{% endfor %}

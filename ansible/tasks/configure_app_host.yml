@@ -1,0 +1,83 @@
+---
+# Configures an ASG Application EC2 host (5 stateless Node services, Nginx, UFW, NRPE — no poller)
+
+- name: Lock .env file permissions
+  ansible.builtin.file:
+    path: "{{ app_dir }}/.env"
+    owner: ubuntu
+    group: ubuntu
+    mode: "0600"
+
+- name: Deploy systemd unit files for stateless app microservices
+  ansible.builtin.template:
+    src: ../templates/systemd-service.service.j2
+    dest: "/etc/systemd/system/{{ item.unit }}.service"
+    mode: "0644"
+  loop: "{{ app_node_services }}"
+  register: systemd_units
+
+- name: Ensure singleton poller is stopped/disabled on ASG app nodes
+  ansible.builtin.systemd:
+    name: "{{ poller_service.unit }}"
+    state: stopped
+    enabled: false
+  failed_when: false
+
+- name: Reload systemd daemon if unit files changed
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: systemd_units.changed
+
+- name: Deploy host Nginx configuration
+  ansible.builtin.copy:
+    src: "{{ app_dir }}/nginx/nginx.conf"
+    dest: /etc/nginx/nginx.conf
+    remote_src: true
+    mode: "0644"
+  register: nginx_conf
+
+- name: Validate Nginx configuration before reload
+  ansible.builtin.command:
+    cmd: nginx -t
+  changed_when: false
+
+- name: Install NRPE service and metric check plugins
+  ansible.builtin.copy:
+    src: "{{ app_dir }}/nagios/plugins/{{ item }}"
+    dest: "/usr/lib/nagios/plugins/{{ item }}"
+    remote_src: true
+    mode: "0755"
+  loop:
+    - check_pr_tracker_services.sh
+    - check_pr_tracker_metrics.sh
+
+- name: Configure NRPE to accept checks from Monitor EC2 across VPC
+  ansible.builtin.lineinfile:
+    path: /etc/nagios/nrpe.cfg
+    regexp: "^server_address="
+    line: "server_address=0.0.0.0"
+  register: nrpe_bind
+
+- name: Deploy NRPE PR Tracker checks
+  ansible.builtin.template:
+    src: ../templates/nrpe-pr-tracker.cfg.j2
+    dest: /etc/nagios/nrpe.d/pr_tracker.cfg
+    mode: "0644"
+  register: nrpe_cfg
+
+- name: Configure UFW firewall rules on ASG app node
+  ansible.builtin.shell: |
+    ufw allow 22/tcp
+    ufw allow 80/tcp
+    ufw allow from {{ vpc_cidr }} to any port 5666 proto tcp
+    ufw --force enable
+  changed_when: false
+
+- name: Ensure Nginx and NRPE are enabled and running
+  ansible.builtin.systemd:
+    name: "{{ item.name }}"
+    state: "{{ item.state }}"
+    enabled: true
+  loop:
+    - { name: "nginx",              state: "{{ 'reloaded'  if nginx_conf.changed else 'started' }}" }
+    - { name: "nagios-nrpe-server", state: "{{ 'restarted' if (nrpe_cfg.changed or nrpe_bind.changed) else 'started' }}" }

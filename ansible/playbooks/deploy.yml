@@ -1,0 +1,97 @@
+---
+# Zero-downtime rolling deployment across ASG App nodes + Singleton Poller/Nagios update
+
+- name: Rolling deploy to ASG App nodes (1 instance at a time for zero downtime)
+  hosts: pr_tracker_app
+  serial: 1
+
+  tasks:
+    - name: Sync latest code from Git repository
+      ansible.builtin.git:
+        repo: "{{ repo_url }}"
+        dest: "{{ app_dir }}"
+        version: "{{ repo_branch }}"
+        force: true
+
+    - name: Install production Node dependencies for stateless app microservices
+      ansible.builtin.command:
+        cmd: npm ci --omit=dev
+        chdir: "{{ app_dir }}/{{ item.dir }}"
+      loop: "{{ app_node_services }}"
+
+    - name: Build React frontend (Vite static bundle)
+      ansible.builtin.shell: |
+        npm ci && VITE_SERVER_ENDPOINT="{{ client_url }}" npm run build
+      args:
+        chdir: "{{ app_dir }}/pr-tracker-client"
+
+    - name: Ensure systemd units, Nginx, UFW, and NRPE configs are up to date
+      become: true
+      ansible.builtin.include_tasks: ../tasks/configure_app_host.yml
+
+    - name: Restart stateless app microservices
+      become: true
+      ansible.builtin.systemd:
+        name: "{{ item.unit }}"
+        state: restarted
+        enabled: true
+      loop: "{{ app_node_services }}"
+
+    - name: Verify all local HTTP health endpoints before moving to next ASG node
+      ansible.builtin.uri:
+        url: "{{ item.url }}"
+        status_code: 200
+        timeout: 5
+      loop: "{{ health_endpoints }}"
+      register: health_check
+      retries: 10
+      delay: 3
+      until: health_check.status == 200
+
+- name: Update Singleton Poller & refresh Nagios4 monitoring targets
+  hosts: pr_tracker_monitor
+  become: true
+
+  tasks:
+    - name: Sync latest code on Monitor host
+      ansible.builtin.git:
+        repo: "{{ repo_url }}"
+        dest: "{{ app_dir }}"
+        version: "{{ repo_branch }}"
+        force: true
+      become_user: ubuntu
+
+    - name: Install dependencies for singleton poller
+      ansible.builtin.command:
+        cmd: npm ci --omit=dev
+        chdir: "{{ app_dir }}/{{ poller_service.dir }}"
+      become_user: ubuntu
+
+    - name: Refresh Nagios4 plugins
+      ansible.builtin.copy:
+        src: "{{ app_dir }}/nagios/plugins/{{ item }}"
+        dest: "/usr/lib/nagios/plugins/{{ item }}"
+        remote_src: true
+        mode: "0755"
+      loop:
+        - check_pr_tracker_metrics.sh
+        - check_pr_tracker_services.sh
+
+    - name: Refresh Nagios4 config with current ASG app node targets
+      ansible.builtin.template:
+        src: ../../nagios/objects/pr-tracker.cfg.j2
+        dest: /etc/nagios4/conf.d/pr-tracker.cfg
+        mode: "0644"
+      register: nagios_cfg
+
+    - name: Restart singleton poller service
+      ansible.builtin.systemd:
+        name: "{{ poller_service.unit }}"
+        state: restarted
+        enabled: true
+
+    - name: Reload Nagios4 if target list changed
+      ansible.builtin.systemd:
+        name: nagios4
+        state: reloaded
+      when: nagios_cfg.changed

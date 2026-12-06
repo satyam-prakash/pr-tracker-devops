@@ -1,0 +1,47 @@
+# ============================================================
+# PR Tracker — Root .gitignore
+# ============================================================
+
+# Environment files — NEVER commit these
+.env
+.env.*
+!.env.example
+
+# Node
+node_modules/
+
+# Build outputs
+dist/
+build/
+.next/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/settings.json
+.idea/
+
+# Docker
+*.log
+
+# Temporary files
+*.tmp
+*.retry
+.vault_pass
+
+# Terraform & generated Ansible files
+terraform/.terraform/
+terraform/.terraform.lock.hcl
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/terraform.tfvars
+ansible/inventory.generated.ini
+ansible/group_vars/all/terraform_outputs.yml
+
+ec2-key.pem
+*.pem
+*.key
+
+# Private / local workspace files
+private/
+

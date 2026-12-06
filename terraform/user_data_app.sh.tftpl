@@ -1,0 +1,18 @@
+#!/bin/bash
+# Cloud-init bootstrap executed automatically on every new ASG EC2 instance
+set -euo pipefail
+exec > /var/log/pr-tracker-userdata.log 2>&1
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq git ansible python3-boto3
+
+ansible-pull \
+  -U "${repo_url}" \
+  -C "${repo_branch}" \
+  -d /opt/pr-tracker \
+  ansible/playbooks/bootstrap_asg_node.yml \
+  -e "client_url=http://${alb_dns_name}" \
+  -e "redis_url=redis://${redis_endpoint}:6379" \
+  -e "ssm_prefix=${ssm_prefix}" \
+  -e "aws_region=${aws_region}"

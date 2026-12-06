@@ -1,0 +1,16 @@
+plugin: amazon.aws.aws_ec2
+regions:
+  - ap-south-1
+filters:
+  tag:Project: pr-tracker
+  instance-state-name: running
+keyed_groups:
+  - key: tags.Role | replace('-', '_')
+    prefix: ""
+    separator: ""
+hostnames:
+  - public-ip-address
+  - private-ip-address
+compose:
+  ansible_host: public_ip_address
+  ansible_user: "'ubuntu'"

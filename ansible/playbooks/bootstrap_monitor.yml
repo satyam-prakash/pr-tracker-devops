@@ -1,0 +1,152 @@
+---
+# Configures the dedicated Monitor + Singleton Poller EC2 host (Nagios4 + pr-tracker-poller)
+- name: Bootstrap PR Tracker Monitor & Singleton Poller Host
+  hosts: pr_tracker_monitor
+  become: true
+  vars:
+    is_monitor_host: true
+
+  tasks:
+    - name: Install Nagios4, Apache2, NRPE, Git, UFW, and Python boto3
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - curl
+          - gnupg
+          - git
+          - ufw
+          - nagios4
+          - nagios-plugins
+          - nagios-nrpe-server
+          - nagios-nrpe-plugin
+          - apache2-utils
+          - python3-boto3
+        update_cache: true
+        state: present
+
+    - name: Add NodeSource Node.js 20 repository (for singleton poller)
+      ansible.builtin.shell: |
+        curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
+      args:
+        creates: /etc/apt/sources.list.d/nodesource.list
+
+    - name: Install Node.js 20
+      ansible.builtin.apt:
+        name: nodejs
+        update_cache: true
+        state: present
+
+    - name: Ensure /opt/pr-tracker exists
+      ansible.builtin.file:
+        path: "{{ app_dir }}"
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: "0755"
+
+    - name: Clone PR Tracker repository
+      ansible.builtin.git:
+        repo: "{{ repo_url }}"
+        dest: "{{ app_dir }}"
+        version: "{{ repo_branch }}"
+        force: true
+      become_user: ubuntu
+
+    - name: Fetch runtime secrets from AWS SSM Parameter Store
+      ansible.builtin.include_tasks: ../tasks/fetch_ssm_secrets.yml
+
+    - name: Render .env (with CORE_SERVICE_URL pointing to ALB)
+      ansible.builtin.template:
+        src: ../templates/env.j2
+        dest: "{{ app_dir }}/.env"
+        owner: ubuntu
+        group: ubuntu
+        mode: "0600"
+
+    - name: Install dependencies for singleton poller service
+      ansible.builtin.command:
+        cmd: npm ci --omit=dev
+        chdir: "{{ app_dir }}/{{ poller_service.dir }}"
+      become_user: ubuntu
+
+    - name: Deploy systemd unit for singleton pr-tracker-poller
+      ansible.builtin.template:
+        src: ../templates/systemd-service.service.j2
+        dest: "/etc/systemd/system/{{ poller_service.unit }}.service"
+        mode: "0644"
+      vars:
+        item: "{{ poller_service }}"
+      register: poller_unit
+
+    - name: Reload systemd if poller unit changed
+      ansible.builtin.systemd:
+        daemon_reload: true
+      when: poller_unit.changed
+
+    - name: Configure Apache2 on port 8080 for Nagios4 UI
+      ansible.builtin.copy:
+        dest: /etc/apache2/ports.conf
+        content: "Listen 8080\n"
+        mode: "0644"
+      register: apache_ports
+
+    - name: Update Apache default VirtualHost to port 8080
+      ansible.builtin.replace:
+        path: /etc/apache2/sites-available/000-default.conf
+        regexp: "<VirtualHost \\*:80>"
+        replace: "<VirtualHost *:8080>"
+      register: apache_vhost
+
+    - name: Enable Apache CGI, rewrite, and auth_digest modules
+      ansible.builtin.command:
+        cmd: a2enmod cgi rewrite auth_digest
+      args:
+        creates: /etc/apache2/mods-enabled/cgi.load
+      register: apache_mods
+
+    - name: Configure Nagios web UI htpasswd user
+      ansible.builtin.command:
+        cmd: "htpasswd -cb /etc/nagios4/htdigest.users {{ nagios_user }} {{ ssm_secrets.NAGIOS_PASSWORD | default(vault_nagios_password, true) | default(lookup('env', 'NAGIOS_PASSWORD'), true) | default('changeme', true) }}"
+      no_log: true
+
+    - name: Install Nagios plugins
+      ansible.builtin.copy:
+        src: "{{ app_dir }}/nagios/plugins/{{ item }}"
+        dest: "/usr/lib/nagios/plugins/{{ item }}"
+        remote_src: true
+        mode: "0755"
+      loop:
+        - check_pr_tracker_metrics.sh
+        - check_pr_tracker_services.sh
+
+    - name: Render Nagios4 config for ALB, Monitor host, and all live ASG App nodes
+      ansible.builtin.template:
+        src: ../../nagios/objects/pr-tracker.cfg.j2
+        dest: /etc/nagios4/conf.d/pr-tracker.cfg
+        mode: "0644"
+      register: nagios_cfg
+
+    - name: Deploy local NRPE config for Monitor host checks
+      ansible.builtin.template:
+        src: ../templates/nrpe-pr-tracker.cfg.j2
+        dest: /etc/nagios/nrpe.d/pr_tracker.cfg
+        mode: "0644"
+      register: nrpe_cfg
+
+    - name: Configure UFW firewall on Monitor EC2
+      ansible.builtin.shell: |
+        ufw allow 22/tcp
+        ufw allow 8080/tcp
+        ufw --force enable
+      changed_when: false
+
+    - name: Start and enable singleton poller, Nagios4, Apache2, and NRPE
+      ansible.builtin.systemd:
+        name: "{{ item.name }}"
+        state: "{{ item.state }}"
+        enabled: true
+      loop:
+        - { name: "{{ poller_service.unit }}", state: "{{ 'restarted' if poller_unit.changed else 'started' }}" }
+        - { name: "apache2",                   state: "{{ 'restarted' if (apache_ports.changed or apache_vhost.changed or apache_mods.changed) else 'started' }}" }
+        - { name: "nagios4",                   state: "{{ 'restarted' if nagios_cfg.changed else 'started' }}" }
+        - { name: "nagios-nrpe-server",        state: "{{ 'restarted' if nrpe_cfg.changed else 'started' }}" }

@@ -1,0 +1,126 @@
+# ============================================================
+# CI/CD — High-Availability Native EC2 Pipeline (Zero Docker)
+# Triggers on PRs (lint + test + Vite build) and main pushes (rolling deploy via Ansible).
+#
+# Stack:
+#   - Terraform                     → Multi-AZ VPC, ALB, ASG, ElastiCache Redis & Monitor EC2
+#   - Node.js 20 + systemd + Nginx  → Stateless EC2 application runtime across 2 AZs
+#   - Ansible                       → Dynamic EC2 discovery + zero-downtime rolling CD
+#   - Nagios4 + NRPE                → Dedicated Monitor EC2 + Singleton Poller
+# ============================================================
+
+name: "CI/CD — All Services"
+
+on:
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: [main]
+
+jobs:
+  # ── 1. Lint & unit test ──────────────────────────────────────────
+  lint-and-test:
+    name: Lint & Test (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - pr-tracker-client
+          - pr-tracker-service-router
+          - pr-tracker-main-backend
+          - pr-tracker-backend
+          - pr-tracker-ai-agent
+          - pr-tracker-mongodb
+          - pr-tracker-poller
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: ${{ matrix.service }}/package-lock.json
+
+      - name: Install dependencies
+        working-directory: ${{ matrix.service }}
+        run: npm ci
+
+      - name: Lint
+        working-directory: ${{ matrix.service }}
+        run: npm run lint --if-present
+        continue-on-error: true
+
+      - name: Test
+        working-directory: ${{ matrix.service }}
+        run: npm test --if-present
+        continue-on-error: true
+
+  # ── 2. Frontend production build check (PR only) ─────────────────
+  client-build-validate:
+    name: Validate Frontend Build
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: pr-tracker-client/package-lock.json
+
+      - name: Install & Build React client
+        working-directory: pr-tracker-client
+        env:
+          VITE_SERVER_ENDPOINT: http://localhost
+        run: |
+          npm ci
+          npm run build
+
+  # ── 3. Zero-downtime rolling deploy across ASG + Monitor EC2 ─────
+  deploy:
+    name: Rolling Deploy to HA EC2 Cluster (Ansible)
+    runs-on: ubuntu-latest
+    needs: lint-and-test
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python & Ansible (with AWS dynamic inventory)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Ansible, boto3, and amazon.aws collection
+        run: |
+          pip install --quiet ansible boto3 botocore
+          ansible-galaxy collection install amazon.aws
+
+      - name: Configure SSH key
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.VPS_SSH_KEY }}" > ~/.ssh/pr-tracker-key.pem
+          chmod 600 ~/.ssh/pr-tracker-key.pem
+
+      - name: Run zero-downtime rolling deployment across ASG & Monitor EC2
+        env:
+          ANSIBLE_CONFIG: ansible/ansible.cfg
+          ANSIBLE_PRIVATE_KEY_FILE: ~/.ssh/pr-tracker-key.pem
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION: ${{ secrets.AWS_REGION || 'ap-south-1' }}
+          ALB_DNS_NAME: ${{ secrets.ALB_DNS_NAME }}
+          CLIENT_URL: ${{ secrets.CLIENT_URL }}
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+        run: |
+          if [ -n "${{ secrets.ANSIBLE_VAULT_PASS }}" ] && [ -f ansible/group_vars/all/vault.yml ]; then
+            echo "${{ secrets.ANSIBLE_VAULT_PASS }}" > .vault_pass
+            ansible-playbook -i ansible/aws_ec2.yml ansible/playbooks/deploy.yml \
+              --vault-password-file .vault_pass
+            rm -f .vault_pass
+          else
+            ansible-playbook -i ansible/aws_ec2.yml ansible/playbooks/deploy.yml
+          fi

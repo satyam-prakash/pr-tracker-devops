@@ -1,0 +1,8 @@
+allowed_hosts=127.0.0.1,{{ vpc_cidr }}
+dont_blame_nrpe=0
+command[check_disk_root]=/usr/lib/nagios/plugins/check_disk -w 20% -c 10% -p /
+command[check_load]=/usr/lib/nagios/plugins/check_load -r -w 0.80,0.70,0.60 -c 0.95,0.85,0.75
+command[check_app_services]=/usr/lib/nagios/plugins/check_pr_tracker_services.sh app
+command[check_monitor_services]=/usr/lib/nagios/plugins/check_pr_tracker_services.sh monitor
+command[check_github_rate_limit]=/usr/lib/nagios/plugins/check_pr_tracker_metrics.sh http://127.0.0.1:5003/metrics github_rate_limit
+command[check_ai_error_rate]=/usr/lib/nagios/plugins/check_pr_tracker_metrics.sh http://127.0.0.1:5003/metrics ai_error_rate

@@ -1,0 +1,12 @@
+# Copy to terraform.tfvars and adjust before running `terraform apply`
+aws_region            = "ap-south-1"
+instance_type         = "t3.small"
+monitor_instance_type = "t3.micro"
+asg_min_size          = 2
+asg_desired_capacity  = 2
+asg_max_size          = 4
+redis_node_type       = "cache.t3.micro"
+ssh_key_name          = "pr-tracker-key"
+ssh_private_key_path  = "./pr-tracker-key.pem"
+allowed_ssh_cidr      = "0.0.0.0/0"
+ssm_prefix            = "/pr-tracker/prod"
