@@ -9,7 +9,7 @@ keyed_groups:
     prefix: ""
     separator: ""
 hostnames:
-  - public-ip-address
+  - ip-address
   - private-ip-address
 compose:
   ansible_host: public_ip_address
