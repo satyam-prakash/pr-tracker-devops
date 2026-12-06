@@ -255,7 +255,10 @@ resource "aws_iam_role_policy" "ec2" {
       {
         Effect   = "Allow"
         Action   = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]
-        Resource = "arn:aws:ssm:${var.aws_region}:*:parameter${var.ssm_prefix}/*"
+        Resource = [
+          "arn:aws:ssm:${var.aws_region}:*:parameter${var.ssm_prefix}",
+          "arn:aws:ssm:${var.aws_region}:*:parameter${var.ssm_prefix}/*"
+        ]
       },
       {
         Effect   = "Allow"
