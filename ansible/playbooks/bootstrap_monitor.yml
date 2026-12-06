@@ -106,8 +106,48 @@
 
     - name: Configure Nagios web UI htpasswd user
       ansible.builtin.command:
-        cmd: "htpasswd -cb /etc/nagios4/htdigest.users {{ nagios_user }} {{ ssm_secrets.NAGIOS_PASSWORD | default(vault_nagios_password, true) | default(lookup('env', 'NAGIOS_PASSWORD'), true) | default('changeme', true) }}"
+        cmd: "htpasswd -cb /etc/nagios4/htpasswd.users {{ nagios_user }} {{ ssm_secrets.NAGIOS_PASSWORD | default(vault_nagios_password, true) | default(lookup('env', 'NAGIOS_PASSWORD'), true) | default('changeme', true) }}"
       no_log: true
+
+    - name: Configure Apache Nagios4 UI with Basic Auth (accessible externally on port 8080)
+      ansible.builtin.copy:
+        dest: /etc/apache2/conf-available/nagios4-cgi.conf
+        mode: "0644"
+        content: |
+          ScriptAlias /cgi-bin/nagios4 /usr/lib/cgi-bin/nagios4
+          ScriptAlias /nagios4/cgi-bin /usr/lib/cgi-bin/nagios4
+          Alias /nagios4/stylesheets /etc/nagios4/stylesheets
+          Alias /nagios4 /usr/share/nagios4/htdocs
+
+          <DirectoryMatch (/usr/share/nagios4/htdocs|/usr/lib/cgi-bin/nagios4|/etc/nagios4/stylesheets)>
+              Options FollowSymLinks
+              DirectoryIndex index.php index.html
+              AllowOverride AuthConfig
+              AuthType Basic
+              AuthName "Nagios4"
+              AuthUserFile /etc/nagios4/htpasswd.users
+              Require valid-user
+          </DirectoryMatch>
+
+          <Directory /usr/share/nagios4/htdocs>
+              Options +ExecCGI
+          </Directory>
+      register: apache_nagios_conf
+
+    - name: Enable Nagios4 CGI authentication for {{ nagios_user }}
+      ansible.builtin.lineinfile:
+        path: /etc/nagios4/cgi.cfg
+        regexp: "^{{ item.key }}="
+        line: "{{ item.key }}={{ item.val }}"
+      loop:
+        - { key: "use_authentication", val: "1" }
+        - { key: "authorized_for_system_information", val: "{{ nagios_user }}" }
+        - { key: "authorized_for_configuration_information", val: "{{ nagios_user }}" }
+        - { key: "authorized_for_system_commands", val: "{{ nagios_user }}" }
+        - { key: "authorized_for_all_services", val: "{{ nagios_user }}" }
+        - { key: "authorized_for_all_hosts", val: "{{ nagios_user }}" }
+        - { key: "authorized_for_all_service_commands", val: "{{ nagios_user }}" }
+        - { key: "authorized_for_all_host_commands", val: "{{ nagios_user }}" }
 
     - name: Install Nagios plugins
       ansible.builtin.copy:
@@ -147,6 +187,6 @@
         enabled: true
       loop:
         - { name: "{{ poller_service.unit }}", state: "{{ 'restarted' if poller_unit.changed else 'started' }}" }
-        - { name: "apache2",                   state: "{{ 'restarted' if (apache_ports.changed or apache_vhost.changed or apache_mods.changed) else 'started' }}" }
+        - { name: "apache2",                   state: "{{ 'restarted' if (apache_ports.changed or apache_vhost.changed or apache_mods.changed or apache_nagios_conf.changed) else 'started' }}" }
         - { name: "nagios4",                   state: "{{ 'restarted' if nagios_cfg.changed else 'started' }}" }
         - { name: "nagios-nrpe-server",        state: "{{ 'restarted' if nrpe_cfg.changed else 'started' }}" }

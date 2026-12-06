@@ -31,14 +31,14 @@ define host {
 define service {
     use                     generic-service
     host_name               pr-tracker-alb
-    service_description     ALB Frontend (React SPA)
+    service_description     ALB Frontend
     check_command           check_http_host!80!/
 }
 
 define service {
     use                     generic-service
     host_name               pr-tracker-alb
-    service_description     ALB API Gateway (/api/health)
+    service_description     ALB API Gateway Health
     check_command           check_http_host!80!/api/health
 }
 
@@ -46,7 +46,7 @@ define service {
 define host {
     use                     generic-host
     host_name               pr-tracker-monitor
-    alias                   PR Tracker Monitor & Singleton Poller
+    alias                   PR Tracker Monitor and Singleton Poller
     address                 127.0.0.1
     check_command           check-host-alive
     max_check_attempts      3
@@ -71,7 +71,7 @@ define service {
 define service {
     use                     generic-service
     host_name               pr-tracker-monitor
-    service_description     Singleton Poller & Nagios4 Services
+    service_description     Singleton Poller and Nagios4 Services
     check_command           check_nrpe_remote!check_monitor_services
 }
 
@@ -81,7 +81,7 @@ define service {
 define host {
     use                     generic-host
     host_name               {{ app_host }}
-    alias                   PR Tracker App Node ({{ app_ip }})
+    alias                   PR Tracker App Node {{ app_ip }}
     address                 {{ app_ip }}
     check_command           check_nrpe_remote!check_load
     max_check_attempts      3
@@ -106,7 +106,7 @@ define service {
 define service {
     use                     generic-service
     host_name               {{ app_host }}
-    service_description     App Microservices (Nginx + 5 Node units)
+    service_description     App Microservices
     check_command           check_nrpe_remote!check_app_services
 }
 
